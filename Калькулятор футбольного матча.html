@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Калькулятор футбольного матча: Пуассон и Диксон–Коулз</title>
+<meta name="claude:search" content="Онлайн-калькулятор прогноза футбольного матча. Вводите голы команд и средние по лиге, получаете вероятности исхода, точный счёт, тотал и «обе забьют». Есть сжатие к среднему, поправка Диксона–Коулза и сравнение с коэффициентами букмекера. Учебный инструмент для спортивной аналитики.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#14213d;--mute:#5b6577;--line:#d5dbe3;--acc:#1f7a4d;--acc2:#c2410c;--heat:31,122,77;--warn:#fff4e5;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10151f;--card:#181f2c;--ink:#e8edf5;--mute:#98a3b6;--line:#2a3446;--acc:#4ade80;--acc2:#fb923c;--heat:74,222,128;--warn:#2a2217}}
+:root[data-theme="dark"]{--bg:#10151f;--card:#181f2c;--ink:#e8edf5;--mute:#98a3b6;--line:#2a3446;--acc:#4ade80;--acc2:#fb923c;--heat:74,222,128;--warn:#2a2217}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:920px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.6rem;line-height:1.2;margin:8px 0 4px}
+h2{font-size:1.05rem;margin:0 0 12px}
+p.sub{color:var(--mute);margin:0 0 20px;max-width:62ch}
+.grid{display:grid;gap:16px;grid-template-columns:1fr 1fr}
+@media(max-width:700px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px}
+label{display:block;font-size:.82rem;color:var(--mute);margin-bottom:3px}
+input[type=number],input[type=text]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit;font-family:"IBM Plex Mono",monospace;min-height:40px}
+input[type=text]{font-family:inherit;font-weight:600}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.big{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center}
+.big div{border:1px solid var(--line);border-radius:8px;padding:10px 4px}
+.big b{display:block;font:500 1.7rem "IBM Plex Mono",monospace}
+.big span{font-size:.8rem;color:var(--mute)}
+.lead b{color:var(--acc)}
+table{border-collapse:collapse;width:100%;font-family:"IBM Plex Mono",monospace;font-size:.85rem}
+th,td{padding:5px 6px;text-align:center;border:1px solid var(--line)}
+th{font-weight:500;color:var(--mute);background:var(--bg)}
+.scroll{overflow-x:auto}
+.kv{display:flex;justify-content:space-between;border-bottom:1px dashed var(--line);padding:5px 0}
+.kv b{font-family:"IBM Plex Mono",monospace;font-weight:500}
+.note{background:var(--warn);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:.85rem;color:var(--mute)}
+.pos{color:var(--acc);font-weight:600}.neg{color:var(--acc2);font-weight:600}
+button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;min-height:40px}
+@media(prefers-reduced-motion:no-preference){td{transition:background .15s}}
+</style>
+</head>
+<body>
+<main>
+<h1>Калькулятор матча: голы, вероятности, справедливые коэффициенты</h1>
+<p class="sub">Модель Пуассона с двумя поправками: сжатие к среднему лиге (малая выборка — это шум) и Диксон–Коулз (больше ничьих 0:0 и 1:1). Значения по умолчанию — матч Сошо — Монпелье, Лига 2, 14 декабря 2026. Это учебная оценка, а не гарантия результата.</p>
+
+<div class="grid">
+  <section class="card">
+    <h2>Хозяева</h2>
+    <label for="hn">Команда</label><input type="text" id="hn" value="Сошо">
+    <div class="row" style="margin-top:10px">
+      <div><label for="hg">Матчей</label><input type="number" id="hg" value="12" min="1"></div>
+      <div><label for="hf">Забито</label><input type="number" id="hf" value="8" min="0"></div>
+      <div><label for="ha">Пропущено</label><input type="number" id="ha" value="15" min="0"></div>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Гости</h2>
+    <label for="an">Команда</label><input type="text" id="an" value="Монпелье">
+    <div class="row" style="margin-top:10px">
+      <div><label for="ag">Матчей</label><input type="number" id="ag" value="14" min="1"></div>
+      <div><label for="af">Забито</label><input type="number" id="af" value="19" min="0"></div>
+      <div><label for="aa">Пропущено</label><input type="number" id="aa" value="11" min="0"></div>
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <h2>Лига и настройки модели</h2>
+  <div class="row">
+    <div><label for="lh">Голы хозяев в среднем за матч</label><input type="number" id="lh" value="1.40" step="0.01" min="0.3"></div>
+    <div><label for="la">Голы гостей в среднем за матч</label><input type="number" id="la" value="1.10" step="0.01" min="0.3"></div>
+    <div><label for="tl">Линия тотала</label><input type="number" id="tl" value="2.5" step="0.5" min="0.5"></div>
+  </div>
+  <label for="sh">Сжатие к среднему: <b id="shv"></b> (0 — верим цифрам, 1 — игнорируем форму)</label>
+  <input type="range" id="sh" min="0" max="1" step="0.05" value="0.5">
+  <label for="rho" style="margin-top:10px">Поправка Диксона–Коулза ρ: <b id="rhov"></b> (0 — выключена, типично от −0,05 до −0,12)</label>
+  <input type="range" id="rho" min="-0.2" max="0" step="0.01" value="-0.08">
+</section>
+
+<section class="card lead">
+  <h2>Результат</h2>
+  <p id="lam" style="margin-top:0"></p>
+  <div class="big" id="big"></div>
+  <div class="grid" style="margin-top:16px">
+    <div id="extra"></div>
+    <div id="top"></div>
+  </div>
+  <h2 style="margin-top:16px">Матрица счетов (строки — голы хозяев, столбцы — голы гостей)</h2>
+  <div class="scroll"><table id="mx"></table></div>
+</section>
+
+<section class="card">
+  <h2>Сравнение с рынком</h2>
+  <p class="sub" style="margin-bottom:12px">Введите десятичные коэффициенты букмекера. Калькулятор уберёт маржу и покажет, где ваша оценка расходится с рынком.</p>
+  <div class="row">
+    <div><label for="o1">П1</label><input type="number" id="o1" step="0.01" min="1.01" placeholder="например 3.40"></div>
+    <div><label for="ox">Ничья</label><input type="number" id="ox" step="0.01" min="1.01" placeholder="3.20"></div>
+    <div><label for="o2">П2</label><input type="number" id="o2" step="0.01" min="1.01" placeholder="2.30"></div>
+  </div>
+  <div id="mk"></div>
+</section>
+
+<p class="note">Как читать расхождение. Ваша вероятность выше рыночной на 3–5 п. п. — это уже сильный сигнал, но чаще всего это ваша ошибка: не учтены составы, травмы, мотивация. Проверяйте модель на истории и ведите журнал прогнозов (Brier score). Азартные игры несут риск потери денег: ставьте только то, что готовы потерять.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const f=(x,d=1)=>(x*100).toFixed(d).replace('.',',')+'%';
+const o=x=>isFinite(x)?x.toFixed(2).replace('.',','):'—';
+function pois(l,k){let p=Math.exp(-l);for(let i=1;i<=k;i++)p*=l/i;return p}
+function tau(i,j,lh,la,r){
+  if(i==0&&j==0)return 1-lh*la*r;
+  if(i==0&&j==1)return 1+lh*r;
+  if(i==1&&j==0)return 1+la*r;
+  if(i==1&&j==1)return 1-r;
+  return 1}
+function calc(){
+  const v=id=>parseFloat($(id).value);
+  const k=v('sh'),r=v('rho'),LH=v('lh'),LA=v('la'),line=v('tl');
+  $('shv').textContent=k.toFixed(2).replace('.',',');$('rhov').textContent=r.toFixed(2).replace('.',',');
+  const avg=(LH+LA)/2, sh=x=>(1-k)*x+k;
+  const aH=sh(v('hf')/v('hg')/avg), dH=sh(v('ha')/v('hg')/avg);
+  const aA=sh(v('af')/v('ag')/avg), dA=sh(v('aa')/v('ag')/avg);
+  const lh=LH*aH*dA, la=LA*aA*dH;
+  if(![lh,la].every(x=>isFinite(x)&&x>0)){$('big').innerHTML='<p>Проверьте введённые числа.</p>';return}
+  const N=11;let m=[],tot=0;
+  for(let i=0;i<N;i++){m[i]=[];for(let j=0;j<N;j++){const p=pois(lh,i)*pois(la,j)*tau(i,j,lh,la,r);m[i][j]=Math.max(p,0);tot+=m[i][j]}}
+  let H=0,D=0,A=0,over=0,btts=0,list=[];
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const p=m[i][j]/tot;m[i][j]=p;
+    if(i>j)H+=p;else if(i==j)D+=p;else A+=p;
+    if(i+j>line)over+=p;if(i>0&&j>0)btts+=p;list.push([p,i,j])}
+  list.sort((a,b)=>b[0]-a[0]);
+  const hn=$('hn').value||'Хозяева',an=$('an').value||'Гости';
+  $('lam').innerHTML=`Ожидаемые голы: <b>${hn} ${lh.toFixed(2).replace('.',',')}</b>, <b>${an} ${la.toFixed(2).replace('.',',')}</b>.`;
+  $('big').innerHTML=[[hn,H],['Ничья',D],[an,A]].map(([n,p])=>`<div><b>${f(p)}</b><span>${n}<br>справедливый кф ${o(1/p)}</span></div>`).join('');
+  $('extra').innerHTML=`<div class="kv">Тотал больше ${line}<b>${f(over)} (кф ${o(1/over)})</b></div><div class="kv">Тотал меньше ${line}<b>${f(1-over)} (кф ${o(1/(1-over))})</b></div><div class="kv">Обе забьют<b>${f(btts)} (кф ${o(1/btts)})</b></div><div class="kv">Обе не забьют<b>${f(1-btts)}</b></div>`;
+  $('top').innerHTML='<b>Самые вероятные счета</b>'+list.slice(0,5).map(([p,i,j])=>`<div class="kv">${i}:${j}<b>${f(p)}</b></div>`).join('');
+  let t='<tr><th></th>'+[0,1,2,3,4,5].map(j=>`<th>${j}</th>`).join('')+'</tr>';
+  for(let i=0;i<6;i++){t+=`<tr><th>${i}</th>`+[0,1,2,3,4,5].map(j=>{const p=m[i][j];return `<td style="background:rgba(var(--heat),${Math.min(p*4.5,0.85).toFixed(2)})">${(p*100).toFixed(1).replace('.',',')}</td>`}).join('')+'</tr>'}
+  $('mx').innerHTML=t;
+  const a=[v('o1'),v('ox'),v('o2')];
+  if(a.every(x=>x>1)){
+    const inv=a.map(x=>1/x),s=inv.reduce((x,y)=>x+y),pm=inv.map(x=>x/s),mp=[H,D,A],nm=[hn,'Ничья',an];
+    $('mk').innerHTML=`<p>Маржа букмекера: <b>${((s-1)*100).toFixed(1).replace('.',',')}%</b></p><table><tr><th>Исход</th><th>Рынок без маржи</th><th>Ваша модель</th><th>Разница</th><th>Матожидание на 1 ед.</th></tr>`+
+      nm.map((n,i)=>{const d=mp[i]-pm[i],ev=mp[i]*a[i]-1;return `<tr><td>${n}</td><td>${f(pm[i])}</td><td>${f(mp[i])}</td><td class="${d>0?'pos':'neg'}">${d>0?'+':''}${(d*100).toFixed(1).replace('.',',')} п.п.</td><td class="${ev>0?'pos':'neg'}">${ev>0?'+':''}${(ev*100).toFixed(1).replace('.',',')}%</td></tr>`}).join('')+'</table>';
+  }else $('mk').innerHTML='';
+}
+document.querySelectorAll('input').forEach(e=>e.addEventListener('input',calc));
+calc();
+</script>
+</body>
+</html>
