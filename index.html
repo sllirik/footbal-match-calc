@@ -41,6 +41,21 @@ th{font-weight:500;color:var(--mute);background:var(--bg)}
 .note{background:var(--warn);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:.85rem;color:var(--mute)}
 .pos{color:var(--acc);font-weight:600}.neg{color:var(--acc2);font-weight:600}
 button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;min-height:40px}
+
+.journal-actions{display:flex;align-items:end;gap:12px;flex-wrap:wrap}
+.journal-actions>div{flex:1;min-width:190px}
+.journal-actions select{width:100%;height:40px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+.journal-actions button{border-color:var(--acc);font-weight:600}
+button:disabled{opacity:.55;cursor:not-allowed}
+.journal-entry{border:1px solid var(--line);border-radius:8px;margin-top:10px}
+.journal-entry summary{padding:10px 12px;cursor:pointer;overflow-wrap:anywhere}
+.journal-entry .entry-body{border-top:1px solid var(--line);padding:12px;overflow-wrap:anywhere}
+.entry-body p{margin:0 0 8px}
+.entry-body h3{margin:0 0 6px;font-size:1rem}
+.entry-controls{margin:10px 0}
+.entry-controls .row{grid-template-columns:repeat(2,minmax(0,1fr))}
+.journal-hint,.journal-status{color:var(--mute);font-size:.875rem;margin:10px 0 0}
+.journal-status:empty{display:none}
 @media(prefers-reduced-motion:no-preference){td{transition:background .15s}}
 </style>
 </head>
@@ -106,6 +121,25 @@ button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid var(--li
   <div id="mk"></div>
 </section>
 
+<section class="card" aria-labelledby="journal-title">
+  <h2 id="journal-title">Журнал прогнозов</h2>
+  <div class="journal-actions">
+    <div><label for="pick">Выбранный исход</label>
+      <select id="pick">
+        <option value="">Выберите исход</option>
+        <option value="P1">П1 · победа хозяев</option>
+        <option value="X">Х · ничья</option>
+        <option value="P2">П2 · победа гостей</option>
+      </select>
+    </div>
+    <button type="button" id="add-match" disabled>Добавить матч</button>
+  </div>
+  <p class="journal-hint" id="pick-preview"></p>
+  <p class="journal-hint">Записи хранятся в этом браузере. Исходный прогноз не меняется при подстройке. Проверяйте новые настройки на других матчах, а не только на тех, под которые их подобрали.</p>
+  <p id="journal-status" class="journal-status" role="status"></p>
+  <div id="journal-list"></div>
+</section>
+
 <p class="note">Как читать расхождение. Ваша вероятность выше рыночной на 3–5 п. п. — это уже сильный сигнал, но чаще всего это ваша ошибка: не учтены составы, травмы, мотивация. Проверяйте модель на истории и ведите журнал прогнозов (Brier score). Азартные игры несут риск потери денег: ставьте только то, что готовы потерять.</p>
 </main>
 <script>
@@ -119,23 +153,46 @@ function tau(i,j,lh,la,r){
   if(i==1&&j==0)return 1+la*r;
   if(i==1&&j==1)return 1-r;
   return 1}
-function calc(){
-  const v=id=>parseFloat($(id).value);
+const inputIds=['hn','hg','hf','ha','an','ag','af','aa','lh','la','tl','sh','rho','o1','ox','o2'];
+const outcomeNames={P1:'П1 · победа хозяев',X:'Х · ничья',P2:'П2 · победа гостей'};
+const oddsFields={P1:'o1',X:'ox',P2:'o2'};
+const hasOutcome=key=>Object.prototype.hasOwnProperty.call(outcomeNames,key);
+const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const readInputs=()=>Object.fromEntries(inputIds.map(id=>[id,$(id).value]));
+function model(input){
+  const v=id=>input[id]===''?NaN:Number(input[id]);
   const k=v('sh'),r=v('rho'),LH=v('lh'),LA=v('la'),line=v('tl');
-  $('shv').textContent=k.toFixed(2).replace('.',',');$('rhov').textContent=r.toFixed(2).replace('.',',');
+  if(![k,r,LH,LA,line].every(Number.isFinite)||k<0||k>1||r<-.2||r>0||LH<=0||LA<=0||line<0)return null;
+  if(!['hg','ag'].every(id=>Number.isSafeInteger(v(id))&&v(id)>0)||
+     !['hf','ha','af','aa'].every(id=>Number.isSafeInteger(v(id))&&v(id)>=0))return null;
   const avg=(LH+LA)/2, sh=x=>(1-k)*x+k;
   const aH=sh(v('hf')/v('hg')/avg), dH=sh(v('ha')/v('hg')/avg);
   const aA=sh(v('af')/v('ag')/avg), dA=sh(v('aa')/v('ag')/avg);
   const lh=LH*aH*dA, la=LA*aA*dH;
-  if(![lh,la].every(x=>isFinite(x)&&x>0)){$('big').innerHTML='<p>Проверьте введённые числа.</p>';return}
+  if(![lh,la].every(x=>Number.isFinite(x)&&x>=0))return null;
   const N=11;let m=[],tot=0;
   for(let i=0;i<N;i++){m[i]=[];for(let j=0;j<N;j++){const p=pois(lh,i)*pois(la,j)*tau(i,j,lh,la,r);m[i][j]=Math.max(p,0);tot+=m[i][j]}}
+  if(!Number.isFinite(tot)||tot<=0)return null;
   let H=0,D=0,A=0,over=0,btts=0,list=[];
   for(let i=0;i<N;i++)for(let j=0;j<N;j++){const p=m[i][j]/tot;m[i][j]=p;
     if(i>j)H+=p;else if(i==j)D+=p;else A+=p;
     if(i+j>line)over+=p;if(i>0&&j>0)btts+=p;list.push([p,i,j])}
   list.sort((a,b)=>b[0]-a[0]);
-  const hn=$('hn').value||'Хозяева',an=$('an').value||'Гости';
+  return {lh,la,line,m,over,btts,list,probs:{P1:H,X:D,P2:A}};
+}
+function calc(){
+  const input=readInputs();
+  const v=id=>parseFloat(input[id]);
+  $('shv').textContent=o(v('sh'));$('rhov').textContent=o(v('rho'));
+  const result=model(input);
+  updatePick(input,result);
+  if(!result){
+    $('big').innerHTML='<p>Проверьте введённые числа.</p>';
+    for(const id of ['lam','extra','top','mx','mk'])$(id).replaceChildren();
+    return;
+  }
+  const {lh,la,line,m,over,btts,list,probs:{P1:H,X:D,P2:A}}=result;
+  const hn=esc(input.hn.trim()||'Хозяева'),an=esc(input.an.trim()||'Гости');
   $('lam').innerHTML=`Ожидаемые голы: <b>${hn} ${lh.toFixed(2).replace('.',',')}</b>, <b>${an} ${la.toFixed(2).replace('.',',')}</b>.`;
   $('big').innerHTML=[[hn,H],['Ничья',D],[an,A]].map(([n,p])=>`<div><b>${f(p)}</b><span>${n}<br>справедливый кф ${o(1/p)}</span></div>`).join('');
   $('extra').innerHTML=`<div class="kv">Тотал больше ${line}<b>${f(over)} (кф ${o(1/over)})</b></div><div class="kv">Тотал меньше ${line}<b>${f(1-over)} (кф ${o(1/(1-over))})</b></div><div class="kv">Обе забьют<b>${f(btts)} (кф ${o(1/btts)})</b></div><div class="kv">Обе не забьют<b>${f(1-btts)}</b></div>`;
@@ -150,8 +207,117 @@ function calc(){
       nm.map((n,i)=>{const d=mp[i]-pm[i],ev=mp[i]*a[i]-1;return `<tr><td>${n}</td><td>${f(pm[i])}</td><td>${f(mp[i])}</td><td class="${d>0?'pos':'neg'}">${d>0?'+':''}${(d*100).toFixed(1).replace('.',',')} п.п.</td><td class="${ev>0?'pos':'neg'}">${ev>0?'+':''}${(ev*100).toFixed(1).replace('.',',')}%</td></tr>`}).join('')+'</table>';
   }else $('mk').innerHTML='';
 }
-document.querySelectorAll('input').forEach(e=>e.addEventListener('input',calc));
-calc();
+const journalKey='footbal-match-calc.journal.v1';
+let journal=[],storageOK=true;
+const msg=value=>{$('journal-status').textContent=value};
+try{
+  const raw=localStorage.getItem(journalKey);
+  if(raw!==null){
+    const saved=JSON.parse(raw);
+    if(!Array.isArray(saved)||!saved.every(e=>e&&typeof e.id==='string'&&hasOutcome(e.pick)&&
+      e.inputs&&inputIds.every(id=>typeof e.inputs[id]==='string')&&
+      Object.keys(outcomeNames).every(key=>Number.isFinite(e.original?.[key]))))throw Error('journal');
+    journal=saved;
+  }
+}catch{storageOK=false;msg('Не удалось прочитать журнал. Старые данные не будут перезаписаны.');}
+function saveJournal(next){
+  try{localStorage.setItem(journalKey,JSON.stringify(next));journal=next;return true}
+  catch{msg('Не удалось сохранить запись. Проверьте доступ браузера к локальному хранилищу.');return false}
+}
+function updatePick(input,result){
+  const pick=$('pick').value,named=input.hn.trim()&&input.an.trim();
+  const badOdds=['o1','ox','o2'].some(id=>$(id).validity.badInput||
+    (input[id]!==''&&(!Number.isFinite(Number(input[id]))||Number(input[id])<=1)));
+  $('add-match').disabled=!storageOK||!result||!named||badOdds||!hasOutcome(pick);
+  $('pick-preview').textContent=badOdds?'Коэффициент должен быть больше 1.':!named?'Введите названия обеих команд.':
+    result&&hasOutcome(pick)?'Вероятность по модели: '+f(result.probs[pick])+
+    (input[oddsFields[pick]]?' · кф '+o(Number(input[oddsFields[pick]])):' · без кф'):'';
+}
+function renderJournal(openId){
+  const el=$('journal-list');el.replaceChildren();
+  if(!journal.length){el.textContent=storageOK?'Пока нет сохранённых матчей.':'';return}
+  for(const entry of journal){
+    const x=entry.inputs, pick=entry.pick;
+    const details=document.createElement('details');details.className='journal-entry';details.open=entry.id===openId;
+    const summary=document.createElement('summary');details.append(summary);
+    const body=document.createElement('div');body.className='entry-body';details.append(body);
+    const original=x[oddsFields[pick]];
+    const stats=(g,sc,co)=>esc(g)+' матчей, '+esc(sc)+' забито, '+esc(co)+' пропущено';
+    const tri=p=>['П1 '+f(p.P1),'Х '+f(p.X),'П2 '+f(p.P2)].join(' · ');
+    body.innerHTML='<h3>Исходный прогноз</h3>'+
+      '<p><b>'+esc(x.hn)+'</b>: '+stats(x.hg,x.hf,x.ha)+'<br><b>'+esc(x.an)+'</b>: '+stats(x.ag,x.af,x.aa)+'</p>'+
+      '<p>Средние голы лиги: дома '+o(Number(x.lh))+', в гостях '+o(Number(x.la))+' · линия тотала '+esc(x.tl)+'</p>'+
+      '<p>Сжатие '+o(Number(x.sh))+' · ρ '+o(Number(x.rho))+'</p>'+
+      '<p>Кф: П1 '+(x.o1?o(Number(x.o1)):'—')+' · Х '+(x.ox?o(Number(x.ox)):'—')+' · П2 '+(x.o2?o(Number(x.o2)):'—')+'</p>'+
+      '<p>'+tri(entry.original)+'</p>'+
+      '<p><b>'+outcomeNames[pick]+': '+f(entry.original[pick])+'</b>'+(original?' · кф '+o(Number(original)):'')+'</p>'+
+      '<h3>Пересчёт для этого матча</h3>';
+    const controls=document.createElement('div');controls.className='entry-controls';body.append(controls);
+    function field(label,props,parent=controls){
+      const wrap=document.createElement('label'),input=document.createElement('input');
+      for(const [key,value] of Object.entries(props))input[key]=value;
+      wrap.append(label,input);parent.append(wrap);return input;
+    }
+    const sh=field('Сжатие',{type:'range',min:'0',max:'1',step:'0.05',value:entry.review?.sh??x.sh});
+    const rho=field('Поправка Диксона–Коулза ρ',{type:'range',min:'-0.2',max:'0',step:'0.01',value:entry.review?.rho??x.rho});
+    const scores=document.createElement('div');scores.className='row';controls.append(scores);
+    const hg=field('Голы хозяев (факт)',{type:'number',min:'0',step:'1',value:entry.review?.hg??''},scores);
+    const ag=field('Голы гостей (факт)',{type:'number',min:'0',step:'1',value:entry.review?.ag??''},scores);
+    const preview=document.createElement('p');preview.setAttribute('aria-live','polite');body.append(preview);
+    const actions=document.createElement('div');actions.className='journal-actions';body.append(actions);
+    function button(label,fn){
+      const b=document.createElement('button');b.type='button';b.textContent=label;b.addEventListener('click',fn);actions.append(b);return b;
+    }
+    const current=()=>({sh:sh.value,rho:rho.value,hg:hg.value,ag:ag.value});
+    const scoreValid=()=>!hg.validity.badInput&&!ag.validity.badInput&&
+      ((hg.value===''&&ag.value==='')||[hg,ag].every(e=>e.value!==''&&Number.isSafeInteger(Number(e.value))&&Number(e.value)>=0));
+    const actualKey=(h,a)=>Number(h)>Number(a)?'P1':Number(h)<Number(a)?'P2':'X';
+    function headline(){
+      const review=entry.review;
+      summary.textContent=x.hn+' — '+x.an+' · '+outcomeNames[pick]+' · '+f(entry.original[pick])+
+        (review?.hg!==undefined&&review.hg!==''?' · '+review.hg+':'+review.ag:'');
+    }
+    function refresh(){
+      const r=model({...x,sh:sh.value,rho:rho.value});
+      const changed=r?(r.probs[pick]-entry.original[pick])*100:0;
+      const delta=Math.abs(changed)<.05?'0,0':(changed>0?'+':'')+changed.toFixed(1).replace('.',',');
+      const p=r?' · '+tri(r.probs)+' · выбранный исход '+f(r.probs[pick])+' ('+delta+' п. п.)':' · расчёт недоступен';
+      preview.textContent='Сжатие '+o(Number(sh.value))+' · ρ '+o(Number(rho.value))+p;
+      if(!scoreValid())preview.textContent+=' · Введите оба гола целыми неотрицательными числами.';
+      else if(hg.value!==''&&r){
+        const actual=actualKey(hg.value,ag.value);
+        preview.textContent+=' · Факт '+hg.value+':'+ag.value+' ('+outcomeNames[actual]+'): '+f(entry.original[actual])+' → '+f(r.probs[actual]);
+      }
+      save.disabled=!r||!scoreValid();
+    }
+    const save=button('Сохранить пересчёт',()=>{
+      if(save.disabled)return;
+      const review=current();
+      if(saveJournal(journal.map(e=>e.id===entry.id?{...e,review}:e))){
+        entry.review=review;headline();msg('Пересчёт сохранён. Исходный прогноз не изменился.');
+      }
+    });
+    button('Загрузить исходные данные в калькулятор',()=>{
+      for(const id of inputIds)$(id).value=x[id];
+      $('pick').value=pick;calc();$('hn').focus();msg('Исходные данные загружены в калькулятор.');
+    });
+    for(const control of [sh,rho,hg,ag])control.addEventListener('input',refresh);
+    headline();refresh();el.append(details);
+  }
+}
+$('add-match').addEventListener('click',()=>{
+  const input=readInputs(),r=model(input),pick=$('pick').value;
+  updatePick(input,r);
+  if($('add-match').disabled)return;
+  input.hn=input.hn.trim();input.an=input.an.trim();
+  const id=globalThis.crypto?.randomUUID?.()??Date.now()+'-'+Math.random().toString(36).slice(2);
+  if(saveJournal([{id,pick,inputs:input,original:r.probs},...journal])){
+    renderJournal(id);msg('Матч добавлен.');
+  }
+});
+$('pick').addEventListener('change',calc);
+for(const id of inputIds)$(id).addEventListener('input',calc);
+renderJournal();calc();
 </script>
 </body>
 </html>
