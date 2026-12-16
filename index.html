@@ -136,6 +136,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
       <input type="number" id="market-odds" step="0.01" min="1.01" placeholder="Например, 1.80">
     </div>
     <button type="button" id="add-match" disabled>Добавить матч</button>
+    <button type="button" id="clear-journal" hidden>Очистить журнал</button>
   </div>
   <p class="journal-hint" id="pick-preview"></p>
   <p class="journal-hint">Записи хранятся в этом браузере. Исходный прогноз не меняется при подстройке. Проверяйте новые настройки на других матчах, а не только на тех, под которые их подобрали.</p>
@@ -215,7 +216,8 @@ function syncChoices(r){
 }
 const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const readInputs=()=>Object.fromEntries(inputIds.map(id=>[id,$(id).value]));
-function model(input){
+const scoreGridSize=11;
+function model(input,targetScore){
   const v=id=>input[id]===''?NaN:Number(input[id]);
   const k=v('sh'),r=v('rho'),LH=v('lh'),LA=v('la'),line=v('tl');
   if(![k,r,LH,LA,line].every(Number.isFinite)||k<0||k>1||r<-.2||r>0||LH<=0||LA<=0||line<.5||!Number.isInteger(line*2))return null;
@@ -226,15 +228,33 @@ function model(input){
   const aA=sh(v('af')/v('ag')/avg), dA=sh(v('aa')/v('ag')/avg);
   const lh=LH*aH*dA, la=LA*aA*dH;
   if(![lh,la].every(x=>Number.isFinite(x)&&x>=0))return null;
-  const N=11;let m=[],tot=0;
-  for(let i=0;i<N;i++){m[i]=[];for(let j=0;j<N;j++){const p=pois(lh,i)*pois(la,j)*tau(i,j,lh,la,r);m[i][j]=Math.max(p,0);tot+=m[i][j]}}
+  const N=scoreGridSize;let m=[],tot=0;
+  const home=Array.from({length:N},(_,i)=>pois(lh,i));
+  const away=Array.from({length:N},(_,j)=>pois(la,j));
+  for(let i=0;i<N;i++){m[i]=[];for(let j=0;j<N;j++){const p=home[i]*away[j]*tau(i,j,lh,la,r);m[i][j]=Math.max(p,0);tot+=m[i][j]}}
   if(!Number.isFinite(tot)||tot<=0)return null;
+  if(targetScore)return m[targetScore[0]][targetScore[1]]/tot;
   let H=0,D=0,A=0,over=0,under=0,push=0,btts=0,list=[];
   for(let i=0;i<N;i++)for(let j=0;j<N;j++){const p=m[i][j]/tot;m[i][j]=p;
     if(i>j)H+=p;else if(i==j)D+=p;else A+=p;
     if(i+j>line)over+=p;else if(i+j<line)under+=p;else push+=p;if(i>0&&j>0)btts+=p;list.push([p,i,j])}
   list.sort((a,b)=>b[0]-a[0]);
   return {lh,la,line,m,over,under,push,btts,list,probs:{P1:H,X:D,P2:A}};
+}
+function fitExactScore(input,h,a){
+  if(![h,a].every(x=>Number.isSafeInteger(x)&&x>=0&&x<scoreGridSize))return null;
+  let best=null, nearest=Infinity;
+  const originalK=Number(input.sh),originalR=Number(input.rho);
+  for(let i=0;i<=20;i++)for(let j=-20;j<=0;j++){
+    const k=i/20,r=j/100;
+    const probability=model({...input,sh:String(k),rho:String(r)},[h,a]);
+    if(probability===null)continue;
+    const distance=((k-originalK)/.05)**2+((r-originalR)/.01)**2;
+    if(!best||probability>best.probability+1e-12||(Math.abs(probability-best.probability)<=1e-12&&distance<nearest)){
+      best={sh:String(k),rho:String(r),probability};nearest=distance;
+    }
+  }
+  return best;
 }
 function calc(){
   const input=readInputs();
@@ -303,6 +323,7 @@ function updatePick(input,result){
 }
 function renderJournal(openId){
   const el=$('journal-list');el.replaceChildren();
+  $('clear-journal').hidden=!journal.length||!storageOK;
   if(!journal.length){el.textContent=storageOK?'Пока нет сохранённых матчей.':'';return}
   for(const entry of journal){
     const x=entry.inputs, pick=entry.pick;
@@ -320,7 +341,7 @@ function renderJournal(openId){
       '<p>Кф: П1 '+(x.o1?o(Number(x.o1)):'—')+' · Х '+(x.ox?o(Number(x.ox)):'—')+' · П2 '+(x.o2?o(Number(x.o2)):'—')+'</p>'+
       '<p>'+tri(entry.original)+'</p>'+
       '<p><b>'+selectionName(pick,true)+' · '+marketText(originalMarket)+'</b>'+(original?' · кф '+o(Number(original)):'')+'</p>'+
-      '<h3>Пересчёт для этого матча</h3>';
+      '<h3>Пересчёт для этого матча</h3><p class="journal-hint">После ввода обоих голов калькулятор подберёт сжатие и ρ, при которых этот счёт наиболее вероятен по модели. Это подгонка к известному результату, а не новый прогноз.</p>';
     const controls=document.createElement('div');controls.className='entry-controls';body.append(controls);
     function field(label,props,parent=controls){
       const wrap=document.createElement('label'),input=document.createElement('input');
@@ -337,7 +358,8 @@ function renderJournal(openId){
     function button(label,fn){
       const b=document.createElement('button');b.type='button';b.textContent=label;b.addEventListener('click',fn);actions.append(b);return b;
     }
-    const current=()=>({sh:sh.value,rho:rho.value,hg:hg.value,ag:ag.value});
+    let autoFit=entry.review?.autoFit===true;
+    const current=()=>({sh:sh.value,rho:rho.value,hg:hg.value,ag:ag.value,autoFit});
     const scoreValid=()=>!hg.validity.badInput&&!ag.validity.badInput&&
       ((hg.value===''&&ag.value==='')||[hg,ag].every(e=>e.value!==''&&Number.isSafeInteger(Number(e.value))&&Number(e.value)>=0));
     const actualKey=(h,a)=>Number(h)>Number(a)?'P1':Number(h)<Number(a)?'P2':'X';
@@ -358,7 +380,18 @@ function renderJournal(openId){
         const actual=actualKey(hg.value,ag.value);
         preview.textContent+=' · Факт '+hg.value+':'+ag.value+': выбранный исход '+settlement(pick,Number(hg.value),Number(ag.value))+' · '+outcomeNames[actual]+': '+f(entry.original[actual])+' → '+f(r.probs[actual]);
       }
+      if(scoreValid()&&hg.value!==''){
+        const h=Number(hg.value),a=Number(ag.value);
+        if(h>=scoreGridSize||a>=scoreGridSize){
+          preview.textContent+=' · Автоподбор поддерживает счёт до '+(scoreGridSize-1)+' голов на команду.';
+        }else if(r){
+          const base=model(x,[h,a]);
+          if(base!==null)preview.textContent+=' · Вероятность точного счёта: '+f(base)+' → '+f(r.m[h][a])+
+            (autoFit?' (автоподбор)':'');
+        }
+      }
       save.disabled=!market||!scoreValid();
+      refit.disabled=!scoreValid()||hg.value===''||Number(hg.value)>=scoreGridSize||Number(ag.value)>=scoreGridSize;
     }
     const save=button('Сохранить пересчёт',()=>{
       if(save.disabled)return;
@@ -373,10 +406,32 @@ function renderJournal(openId){
       if(!is1X2(pick)&&$('pick').value===pick){$('market-odds').value=entry.marketOdds??'';calc()}
       $('hn').focus();msg('Исходные данные загружены в калькулятор.');
     });
-    for(const control of [sh,rho,hg,ag])control.addEventListener('input',refresh);
+    function fitCurrent(){
+      autoFit=false;
+      if(scoreValid()&&hg.value!==''){
+        const best=fitExactScore(x,Number(hg.value),Number(ag.value));
+        if(best){sh.value=best.sh;rho.value=best.rho;autoFit=true}
+      }
+      refresh();
+    }
+    const refit=button('Подобрать заново',fitCurrent);
+    button('Удалить матч',()=>{
+      if(!window.confirm('Удалить матч «'+x.hn+' — '+x.an+'» и его пересчёт из журнала?'))return;
+      if(saveJournal(journal.filter(e=>e.id!==entry.id))){
+        details.remove();$('clear-journal').hidden=!journal.length;
+        if(!journal.length)renderJournal();
+        msg('Матч удалён из журнала.');
+      }
+    });
+    for(const control of [sh,rho])control.addEventListener('input',()=>{autoFit=false;refresh()});
+    for(const control of [hg,ag])control.addEventListener('input',fitCurrent);
     headline();refresh();el.append(details);
   }
 }
+$('clear-journal').addEventListener('click',()=>{
+  if(!journal.length||!window.confirm('Удалить все матчи и пересчёты из журнала в этом браузере?'))return;
+  if(saveJournal([])){renderJournal();msg('Журнал очищен.');}
+});
 $('add-match').addEventListener('click',()=>{
   const input=readInputs(),r=model(input),pick=$('pick').value;
   updatePick(input,r);
