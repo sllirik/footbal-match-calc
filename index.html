@@ -90,7 +90,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
   <div class="row">
     <div><label for="lh">Голы хозяев в среднем за матч</label><input type="number" id="lh" value="1.40" step="0.01" min="0.3"></div>
     <div><label for="la">Голы гостей в среднем за матч</label><input type="number" id="la" value="1.10" step="0.01" min="0.3"></div>
-    <div><label for="tl">Линия тотала</label><input type="number" id="tl" value="2.5" step="0.5" min="0.5"></div>
+    <div><label for="tl">Линия тотала (шаг 0,5)</label><input type="number" id="tl" value="2.5" step="0.5" min="0.5"></div>
   </div>
   <label for="sh">Сжатие к среднему: <b id="shv"></b> (0 — верим цифрам, 1 — игнорируем форму)</label>
   <input type="range" id="sh" min="0" max="1" step="0.05" value="0.5">
@@ -132,6 +132,9 @@ button:disabled{opacity:.55;cursor:not-allowed}
         <option value="P2">П2 · победа гостей</option>
       </select>
     </div>
+    <div id="market-odds-wrap" hidden><label for="market-odds">Кф выбранного исхода (необязательно)</label>
+      <input type="number" id="market-odds" step="0.01" min="1.01" placeholder="Например, 1.80">
+    </div>
     <button type="button" id="add-match" disabled>Добавить матч</button>
   </div>
   <p class="journal-hint" id="pick-preview"></p>
@@ -156,13 +159,66 @@ function tau(i,j,lh,la,r){
 const inputIds=['hn','hg','hf','ha','an','ag','af','aa','lh','la','tl','sh','rho','o1','ox','o2'];
 const outcomeNames={P1:'П1 · победа хозяев',X:'Х · ничья',P2:'П2 · победа гостей'};
 const oddsFields={P1:'o1',X:'ox',P2:'o2'};
-const hasOutcome=key=>Object.prototype.hasOwnProperty.call(outcomeNames,key);
+const is1X2=key=>Object.prototype.hasOwnProperty.call(outcomeNames,key);
+const hasOutcome=key=>typeof key==='string'&&(is1X2(key)||/^(?:over|under):\d+(?:\.\d+)?$|^btts:(?:yes|no)$|^score:[0-9]:[0-9]$/.test(key));
+const lineLabel=x=>String(x).replace('.',',');
+function selectionName(key,short=false){
+  if(is1X2(key))return outcomeNames[key];
+  const [kind,a,b]=key.split(':');
+  if(kind==='over'||kind==='under')return (kind==='over'?'ТБ ':'ТМ ')+lineLabel(a)+(short?'':kind==='over'?' · тотал больше':' · тотал меньше');
+  if(kind==='btts')return 'Обе забьют: '+(a==='yes'?'да':'нет');
+  return 'Точный счёт '+a+':'+b;
+}
+function selection(key,r){
+  if(!r||!hasOutcome(key))return null;
+  if(is1X2(key))return {win:r.probs[key],push:0};
+  const [kind,a,b]=key.split(':');
+  if(kind==='over'||kind==='under'){
+    if(Number(a)!==r.line)return null;
+    return {win:r[kind],push:r.push};
+  }
+  if(kind==='btts')return {win:a==='yes'?r.btts:1-r.btts,push:0};
+  return {win:r.m[Number(a)][Number(b)],push:0};
+}
+const marketText=p=>f(p.win)+(p.push>0?' · возврат '+f(p.push):'');
+function settlement(key,h,a){
+  const [kind,x,y]=key.split(':');
+  if(is1X2(key))return key===(h>a?'P1':h<a?'P2':'X')?'прошёл':'не прошёл';
+  if(kind==='over'||kind==='under'){
+    if(h+a===Number(x))return 'возврат';
+    return (kind==='over'?h+a>Number(x):h+a<Number(x))?'прошёл':'не прошёл';
+  }
+  if(kind==='btts')return ((h>0&&a>0)===(x==='yes'))?'прошёл':'не прошёл';
+  return h===Number(x)&&a===Number(y)?'прошёл':'не прошёл';
+}
+let choicesSignature='', oddsMarket='';
+function syncChoices(r){
+  const select=$('pick'),previous=select.value;
+  const groups=[['Исход матча',['P1','X','P2']]];
+  if(r){
+    groups.push(['Тоталы',['over:'+r.line,'under:'+r.line]],['Голы обеих команд',['btts:yes','btts:no']],
+      ['Три самых вероятных счёта',r.list.slice(0,3).map(([,h,a])=>'score:'+h+':'+a)]);
+  }
+  const signature=JSON.stringify(groups);
+  if(signature===choicesSignature)return;
+  choicesSignature=signature;
+  function option(key,label){
+    const e=document.createElement('option');e.value=key;e.textContent=label;return e;
+  }
+  select.replaceChildren(option('','Выберите исход'));
+  for(const [label,keys] of groups){
+    const group=document.createElement('optgroup');group.label=label;
+    for(const key of keys)group.append(option(key,selectionName(key)));
+    select.append(group);
+  }
+  select.value=groups.some(([,keys])=>keys.includes(previous))?previous:'';
+}
 const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const readInputs=()=>Object.fromEntries(inputIds.map(id=>[id,$(id).value]));
 function model(input){
   const v=id=>input[id]===''?NaN:Number(input[id]);
   const k=v('sh'),r=v('rho'),LH=v('lh'),LA=v('la'),line=v('tl');
-  if(![k,r,LH,LA,line].every(Number.isFinite)||k<0||k>1||r<-.2||r>0||LH<=0||LA<=0||line<0)return null;
+  if(![k,r,LH,LA,line].every(Number.isFinite)||k<0||k>1||r<-.2||r>0||LH<=0||LA<=0||line<.5||!Number.isInteger(line*2))return null;
   if(!['hg','ag'].every(id=>Number.isSafeInteger(v(id))&&v(id)>0)||
      !['hf','ha','af','aa'].every(id=>Number.isSafeInteger(v(id))&&v(id)>=0))return null;
   const avg=(LH+LA)/2, sh=x=>(1-k)*x+k;
@@ -173,12 +229,12 @@ function model(input){
   const N=11;let m=[],tot=0;
   for(let i=0;i<N;i++){m[i]=[];for(let j=0;j<N;j++){const p=pois(lh,i)*pois(la,j)*tau(i,j,lh,la,r);m[i][j]=Math.max(p,0);tot+=m[i][j]}}
   if(!Number.isFinite(tot)||tot<=0)return null;
-  let H=0,D=0,A=0,over=0,btts=0,list=[];
+  let H=0,D=0,A=0,over=0,under=0,push=0,btts=0,list=[];
   for(let i=0;i<N;i++)for(let j=0;j<N;j++){const p=m[i][j]/tot;m[i][j]=p;
     if(i>j)H+=p;else if(i==j)D+=p;else A+=p;
-    if(i+j>line)over+=p;if(i>0&&j>0)btts+=p;list.push([p,i,j])}
+    if(i+j>line)over+=p;else if(i+j<line)under+=p;else push+=p;if(i>0&&j>0)btts+=p;list.push([p,i,j])}
   list.sort((a,b)=>b[0]-a[0]);
-  return {lh,la,line,m,over,btts,list,probs:{P1:H,X:D,P2:A}};
+  return {lh,la,line,m,over,under,push,btts,list,probs:{P1:H,X:D,P2:A}};
 }
 function calc(){
   const input=readInputs();
@@ -191,11 +247,15 @@ function calc(){
     for(const id of ['lam','extra','top','mx','mk'])$(id).replaceChildren();
     return;
   }
-  const {lh,la,line,m,over,btts,list,probs:{P1:H,X:D,P2:A}}=result;
+  const {lh,la,line,m,over,under,push,btts,list,probs:{P1:H,X:D,P2:A}}=result;
   const hn=esc(input.hn.trim()||'Хозяева'),an=esc(input.an.trim()||'Гости');
   $('lam').innerHTML=`Ожидаемые голы: <b>${hn} ${lh.toFixed(2).replace('.',',')}</b>, <b>${an} ${la.toFixed(2).replace('.',',')}</b>.`;
   $('big').innerHTML=[[hn,H],['Ничья',D],[an,A]].map(([n,p])=>`<div><b>${f(p)}</b><span>${n}<br>справедливый кф ${o(1/p)}</span></div>`).join('');
-  $('extra').innerHTML=`<div class="kv">Тотал больше ${line}<b>${f(over)} (кф ${o(1/over)})</b></div><div class="kv">Тотал меньше ${line}<b>${f(1-over)} (кф ${o(1/(1-over))})</b></div><div class="kv">Обе забьют<b>${f(btts)} (кф ${o(1/btts)})</b></div><div class="kv">Обе не забьют<b>${f(1-btts)}</b></div>`;
+  $('extra').innerHTML='<div class="kv">Тотал больше '+lineLabel(line)+'<b>'+f(over)+' (кф '+o((1-push)/over)+')</b></div>'+
+    '<div class="kv">Тотал меньше '+lineLabel(line)+'<b>'+f(under)+' (кф '+o((1-push)/under)+')</b></div>'+
+    (push>0?'<div class="kv">Возврат по тоталу '+lineLabel(line)+'<b>'+f(push)+'</b></div>':'')+
+    '<div class="kv">Обе забьют: да<b>'+f(btts)+' (кф '+o(1/btts)+')</b></div>'+
+    '<div class="kv">Обе забьют: нет<b>'+f(1-btts)+'</b></div>';
   $('top').innerHTML='<b>Самые вероятные счета</b>'+list.slice(0,5).map(([p,i,j])=>`<div class="kv">${i}:${j}<b>${f(p)}</b></div>`).join('');
   let t='<tr><th></th>'+[0,1,2,3,4,5].map(j=>`<th>${j}</th>`).join('')+'</tr>';
   for(let i=0;i<6;i++){t+=`<tr><th>${i}</th>`+[0,1,2,3,4,5].map(j=>{const p=m[i][j];return `<td style="background:rgba(var(--heat),${Math.min(p*4.5,0.85).toFixed(2)})">${(p*100).toFixed(1).replace('.',',')}</td>`}).join('')+'</tr>'}
@@ -216,7 +276,8 @@ try{
     const saved=JSON.parse(raw);
     if(!Array.isArray(saved)||!saved.every(e=>e&&typeof e.id==='string'&&hasOutcome(e.pick)&&
       e.inputs&&inputIds.every(id=>typeof e.inputs[id]==='string')&&
-      Object.keys(outcomeNames).every(key=>Number.isFinite(e.original?.[key]))))throw Error('journal');
+      Object.keys(outcomeNames).every(key=>Number.isFinite(e.original?.[key]))&&
+      (is1X2(e.pick)||(Number.isFinite(e.originalMarket?.win)&&Number.isFinite(e.originalMarket?.push)))))throw Error('journal');
     journal=saved;
   }
 }catch{storageOK=false;msg('Не удалось прочитать журнал. Старые данные не будут перезаписаны.');}
@@ -225,13 +286,20 @@ function saveJournal(next){
   catch{msg('Не удалось сохранить запись. Проверьте доступ браузера к локальному хранилищу.');return false}
 }
 function updatePick(input,result){
+  syncChoices(result);
   const pick=$('pick').value,named=input.hn.trim()&&input.an.trim();
+  const extraOdds=$('market-odds');
+  if(oddsMarket!==pick){extraOdds.value='';oddsMarket=pick}
+  const useExtra=hasOutcome(pick)&&!is1X2(pick);
+  $('market-odds-wrap').hidden=!useExtra;
+  const odds=useExtra?extraOdds.value:input[oddsFields[pick]];
   const badOdds=['o1','ox','o2'].some(id=>$(id).validity.badInput||
-    (input[id]!==''&&(!Number.isFinite(Number(input[id]))||Number(input[id])<=1)));
-  $('add-match').disabled=!storageOK||!result||!named||badOdds||!hasOutcome(pick);
+    (input[id]!==''&&(!Number.isFinite(Number(input[id]))||Number(input[id])<=1)))||
+    (useExtra&&(extraOdds.validity.badInput||(odds!==''&&(!Number.isFinite(Number(odds))||Number(odds)<=1))));
+  const sel=selection(pick,result);
+  $('add-match').disabled=!storageOK||!sel||!named||badOdds;
   $('pick-preview').textContent=badOdds?'Коэффициент должен быть больше 1.':!named?'Введите названия обеих команд.':
-    result&&hasOutcome(pick)?'Вероятность по модели: '+f(result.probs[pick])+
-    (input[oddsFields[pick]]?' · кф '+o(Number(input[oddsFields[pick]])):' · без кф'):'';
+    sel?'Вероятность по модели: '+marketText(sel)+(odds?' · кф '+o(Number(odds)):' · без кф'):'';
 }
 function renderJournal(openId){
   const el=$('journal-list');el.replaceChildren();
@@ -241,7 +309,8 @@ function renderJournal(openId){
     const details=document.createElement('details');details.className='journal-entry';details.open=entry.id===openId;
     const summary=document.createElement('summary');details.append(summary);
     const body=document.createElement('div');body.className='entry-body';details.append(body);
-    const original=x[oddsFields[pick]];
+    const original=is1X2(pick)?x[oddsFields[pick]]:entry.marketOdds;
+    const originalMarket=entry.originalMarket??{win:entry.original[pick],push:0};
     const stats=(g,sc,co)=>esc(g)+' матчей, '+esc(sc)+' забито, '+esc(co)+' пропущено';
     const tri=p=>['П1 '+f(p.P1),'Х '+f(p.X),'П2 '+f(p.P2)].join(' · ');
     body.innerHTML='<h3>Исходный прогноз</h3>'+
@@ -250,7 +319,7 @@ function renderJournal(openId){
       '<p>Сжатие '+o(Number(x.sh))+' · ρ '+o(Number(x.rho))+'</p>'+
       '<p>Кф: П1 '+(x.o1?o(Number(x.o1)):'—')+' · Х '+(x.ox?o(Number(x.ox)):'—')+' · П2 '+(x.o2?o(Number(x.o2)):'—')+'</p>'+
       '<p>'+tri(entry.original)+'</p>'+
-      '<p><b>'+outcomeNames[pick]+': '+f(entry.original[pick])+'</b>'+(original?' · кф '+o(Number(original)):'')+'</p>'+
+      '<p><b>'+selectionName(pick,true)+' · '+marketText(originalMarket)+'</b>'+(original?' · кф '+o(Number(original)):'')+'</p>'+
       '<h3>Пересчёт для этого матча</h3>';
     const controls=document.createElement('div');controls.className='entry-controls';body.append(controls);
     function field(label,props,parent=controls){
@@ -274,21 +343,22 @@ function renderJournal(openId){
     const actualKey=(h,a)=>Number(h)>Number(a)?'P1':Number(h)<Number(a)?'P2':'X';
     function headline(){
       const review=entry.review;
-      summary.textContent=x.hn+' — '+x.an+' · '+outcomeNames[pick]+' · '+f(entry.original[pick])+
+      summary.textContent=x.hn+' — '+x.an+' · '+selectionName(pick,true)+' · '+f(originalMarket.win)+
         (review?.hg!==undefined&&review.hg!==''?' · '+review.hg+':'+review.ag:'');
     }
     function refresh(){
       const r=model({...x,sh:sh.value,rho:rho.value});
-      const changed=r?(r.probs[pick]-entry.original[pick])*100:0;
+      const market=selection(pick,r);
+      const changed=market?(market.win-originalMarket.win)*100:0;
       const delta=Math.abs(changed)<.05?'0,0':(changed>0?'+':'')+changed.toFixed(1).replace('.',',');
-      const p=r?' · '+tri(r.probs)+' · выбранный исход '+f(r.probs[pick])+' ('+delta+' п. п.)':' · расчёт недоступен';
+      const p=market?' · '+tri(r.probs)+' · выбранный исход '+marketText(market)+' ('+delta+' п. п.)':' · расчёт недоступен';
       preview.textContent='Сжатие '+o(Number(sh.value))+' · ρ '+o(Number(rho.value))+p;
       if(!scoreValid())preview.textContent+=' · Введите оба гола целыми неотрицательными числами.';
       else if(hg.value!==''&&r){
         const actual=actualKey(hg.value,ag.value);
-        preview.textContent+=' · Факт '+hg.value+':'+ag.value+' ('+outcomeNames[actual]+'): '+f(entry.original[actual])+' → '+f(r.probs[actual]);
+        preview.textContent+=' · Факт '+hg.value+':'+ag.value+': выбранный исход '+settlement(pick,Number(hg.value),Number(ag.value))+' · '+outcomeNames[actual]+': '+f(entry.original[actual])+' → '+f(r.probs[actual]);
       }
-      save.disabled=!r||!scoreValid();
+      save.disabled=!market||!scoreValid();
     }
     const save=button('Сохранить пересчёт',()=>{
       if(save.disabled)return;
@@ -299,7 +369,9 @@ function renderJournal(openId){
     });
     button('Загрузить исходные данные в калькулятор',()=>{
       for(const id of inputIds)$(id).value=x[id];
-      $('pick').value=pick;calc();$('hn').focus();msg('Исходные данные загружены в калькулятор.');
+      calc();$('pick').value=pick;calc();
+      if(!is1X2(pick)&&$('pick').value===pick){$('market-odds').value=entry.marketOdds??'';calc()}
+      $('hn').focus();msg('Исходные данные загружены в калькулятор.');
     });
     for(const control of [sh,rho,hg,ag])control.addEventListener('input',refresh);
     headline();refresh();el.append(details);
@@ -311,11 +383,13 @@ $('add-match').addEventListener('click',()=>{
   if($('add-match').disabled)return;
   input.hn=input.hn.trim();input.an=input.an.trim();
   const id=globalThis.crypto?.randomUUID?.()??Date.now()+'-'+Math.random().toString(36).slice(2);
-  if(saveJournal([{id,pick,inputs:input,original:r.probs},...journal])){
+  const originalMarket=selection(pick,r),marketOdds=is1X2(pick)?'':$('market-odds').value;
+  if(saveJournal([{id,pick,inputs:input,original:r.probs,originalMarket,marketOdds},...journal])){
     renderJournal(id);msg('Матч добавлен.');
   }
 });
 $('pick').addEventListener('change',calc);
+$('market-odds').addEventListener('input',calc);
 for(const id of inputIds)$(id).addEventListener('input',calc);
 renderJournal();calc();
 </script>
